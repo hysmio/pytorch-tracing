@@ -1,0 +1,162 @@
+syntax = "proto3";
+
+package pytorch_trace;
+
+// Root message containing all trace data
+message TraceFile {
+  ModelMetadata model = 1;
+  repeated ExecutionTrace traces = 2;
+}
+
+// Complete model architecture and metadata
+message ModelMetadata {
+  string model_name = 1;
+  string model_type = 2;  // e.g., "Gemma2ForCausalLM"
+  repeated LayerInfo layers = 3;
+
+  // Model-level hyperparameters
+  int32 vocab_size = 4;
+  int32 hidden_dim = 5;
+  int32 num_layers = 6;
+  int32 num_attention_heads = 7;
+  int32 intermediate_size = 8;  // MLP hidden size
+}
+
+// Information about a single layer/module
+message LayerInfo {
+  string name = 1;  // Full path like "model.layers.0.self_attn"
+  string parent = 2;  // Parent module path
+  LayerType type = 3;
+  TensorShape weight_shape = 4;
+  TensorShape input_shape = 5;
+  TensorShape output_shape = 6;
+  DataFormat dtype = 7;
+
+  // Type-specific metadata (only one should be set based on type)
+  AttentionMetadata attention_meta = 10;
+  EmbeddingMetadata embedding_meta = 11;
+  LinearMetadata linear_meta = 12;
+  NormMetadata norm_meta = 13;
+}
+
+// Layer type taxonomy for visualization routing
+enum LayerType {
+  UNKNOWN = 0;
+  EMBEDDING = 1;           // Token/position embeddings
+  ATTENTION_QKV = 2;       // Q/K/V projections
+  ATTENTION_OUTPUT = 3;    // Attention output projection
+  ATTENTION_SCORES = 4;    // Raw attention weights
+  MLP_GATE = 5;           // MLP gating layer (for Gemma/LLaMA)
+  MLP_UP = 6;             // MLP up projection
+  MLP_DOWN = 7;           // MLP down projection
+  LAYER_NORM = 8;         // Layer normalization
+  RMS_NORM = 9;           // RMS normalization
+  LINEAR = 10;            // Generic linear layer
+  ACTIVATION = 11;        // Activation functions (GELU, SiLU, etc)
+  LOGITS = 12;            // Final output logits
+  RESIDUAL = 13;          // Residual connections
+}
+
+message AttentionMetadata {
+  int32 num_heads = 1;
+  int32 head_dim = 2;
+  bool is_cross_attention = 3;
+  bool is_causal = 4;
+}
+
+message EmbeddingMetadata {
+  int32 vocab_size = 1;
+  int32 embedding_dim = 2;
+}
+
+message LinearMetadata {
+  int32 in_features = 1;
+  int32 out_features = 2;
+  bool has_bias = 3;
+}
+
+message NormMetadata {
+  repeated int64 normalized_shape = 1;
+  float eps = 2;
+}
+
+message TensorShape {
+  repeated int64 dims = 1;
+}
+
+// Single forward pass trace (one token generation step)
+message ExecutionTrace {
+  string trace_name = 1;
+  int32 step = 2;  // Generation step number (0 for prefill)
+  repeated LayerActivation activations = 3;
+  TokenInfo input_token = 4;   // Token being processed
+  TokenInfo output_token = 5;  // Token generated (for generation steps)
+  int64 timestamp_ns = 6;      // Nanosecond timestamp
+}
+
+message TokenInfo {
+  int32 token_id = 1;
+  string token_text = 2;
+  int32 position = 3;  // Position in sequence
+  float probability = 4;  // Generation probability (for output tokens)
+}
+
+// Activation data for a single layer
+message LayerActivation {
+  string layer_name = 1;
+  TensorShape shape = 2;
+  bytes data = 3;  // Raw tensor bytes in format specified below
+  DataFormat format = 4;
+
+  // Optional: pre-computed statistics for quick visualization
+  ActivationStats stats = 5;
+
+  // For attention layers: separate attention pattern storage
+  AttentionPatterns attention_patterns = 10;
+
+  // For logits: top-k predictions
+  TopKPredictions top_predictions = 11;
+}
+
+// Pre-computed activation statistics
+message ActivationStats {
+  float mean = 1;
+  float std = 2;
+  float min = 3;
+  float max = 4;
+  float l2_norm = 5;
+  repeated float percentiles = 6;  // [p10, p25, p50, p75, p90]
+}
+
+// Attention patterns for visualization
+message AttentionPatterns {
+  TensorShape shape = 1;  // [num_heads, query_len, key_len]
+  bytes data = 2;  // Raw attention weights (post-softmax)
+  DataFormat format = 3;
+
+  // Optionally store per-head statistics
+  repeated HeadStats head_stats = 4;
+}
+
+message HeadStats {
+  int32 head_idx = 1;
+  float entropy = 2;  // Attention entropy
+  float max_weight = 3;  // Maximum attention weight
+  int32 attended_position = 4;  // Position with max attention
+}
+
+// Top-K token predictions (for logit layers)
+message TopKPredictions {
+  repeated int32 token_ids = 1;
+  repeated float probabilities = 2;
+  repeated string token_texts = 3;
+  int32 k = 4;  // Number of top predictions stored
+}
+
+enum DataFormat {
+  FLOAT32 = 0;
+  FLOAT16 = 1;
+  BFLOAT16 = 2;
+  INT8 = 3;
+  INT32 = 4;
+}
